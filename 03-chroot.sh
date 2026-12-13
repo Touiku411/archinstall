@@ -17,7 +17,7 @@ PKGS_PACMAN=(
     "vim" "firefox" "noto-fonts-cjk" "noto-fonts-emoji"
     "git" "base-devel" "fcitx5-im" "fcitx5-chewing" "fcitx5-qt" 
     "fcitx5-gtk" "fcitx5-chinese-addons" "kitty" "os-prober" "pavucontrol" "fish" "fastfetch"
-    "zram-generator"
+    "zram-generator" "bluez" "bluez-utils" "sof-firmware" "alsa-utils"
 )
 if [[ "$HAS_NVIDIA" == "YES" ]]; then
     PKGS_PACMAN+=(
@@ -80,6 +80,7 @@ passwd -- "$USERNAME"
 echo "%wheel ALL=(ALL:ALL) ALL" >> /etc/sudoers
 
 systemctl enable NetworkManager.service
+systemctl enable bluetooth.service
 
 [[ "$(findmnt -n -M /boot -o FSTYPE)" == vfat ]]
 cmdline="root=UUID=${ROOT_UUID} rw resume=UUID=${SWAP_UUID} zswap.enabled=0"
