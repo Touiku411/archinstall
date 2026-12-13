@@ -16,7 +16,8 @@ PKGS_PACMAN=(
     "networkmanager" "sudo" "pipewire" "wireplumber" "pipewire-pulse" 
     "vim" "firefox" "noto-fonts-cjk" "noto-fonts-emoji"
     "git" "base-devel" "fcitx5-im" "fcitx5-chewing" "fcitx5-qt" 
-    "fcitx5-gtk" "fcitx5-chinese-addons" "kitty" "os-prober" "pavucontrol" "fish"
+    "fcitx5-gtk" "fcitx5-chinese-addons" "kitty" "os-prober" "pavucontrol" "fish" "fastfetch"
+    "zram-generator"
 )
 if [[ "$HAS_NVIDIA" == "YES" ]]; then
     PKGS_PACMAN+=(
@@ -34,6 +35,12 @@ fi
 pacman -Syu --noconfirm
 pacman -S --noconfirm "${PKGS_PACMAN[@]}" 
 
+cat > /etc/systemd/zram-generator.conf <<'EOF'
+[zram0]
+zram-size = min(ram / 2, 4096)
+compression-algorithm = zstd
+swap-priority = 100
+EOF
 
 ln -sf /usr/share/zoneinfo/Asia/Taipei /etc/localtime
 hwclock --systohc
@@ -75,7 +82,7 @@ echo "%wheel ALL=(ALL:ALL) ALL" >> /etc/sudoers
 systemctl enable NetworkManager.service
 
 [[ "$(findmnt -n -M /boot -o FSTYPE)" == vfat ]]
-cmdline="root=UUID=${ROOT_UUID} rw resume=UUID=${SWAP_UUID}"
+cmdline="root=UUID=${ROOT_UUID} rw resume=UUID=${SWAP_UUID} zswap.enabled=0"
 
 if [[ "$HAS_NVIDIA" == YES ]]; then
     sed -i 's/^MODULES=.*/MODULES=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)/' \
