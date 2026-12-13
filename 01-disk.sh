@@ -1,59 +1,66 @@
 #!/bin/bash
 #01-disk
 set -Eeuo pipefail
-trap 'printf "失敗：%s:%s：%s\n" "${BASH_SOURCE[0]}" "$LINENO" "$BASH_COMMAND" >&2' ERR
+trap 'printf "Error at %s:%s while running %s\n" "${BASH_SOURCE[0]}" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
-echo ""
-echo "---detected disks---"
-lsblk -d -n -o NAME,SIZE,MODEL | grep -v "loop"
-echo ""
 
-read -p "SELECT DISK: " DISK_NAME
-# echo "$DISK_NAME"
-TARGET_DISK="/dev/$DISK_NAME"
-
-echo ""
-read -p "Make sure selected disk is correct: ${TARGET_DISK} [Y/n] : "  CONFIRM
-CONFIRM_LOWER="${CONFIRM,,}"
-# if [[ ! "$CONFIRM" =~ ^([Yy][Yy][Ee][Ss])$ ]];
-if [[ "$CONFIRM_LOWER" != "y" && "$CONFIRM_LOWER" != "yes" ]]; then
-    echo "END PROCESS..."
+if ! selected_disk=$(
+    lsblk -dnpo NAME,TYPE,RO,SIZE,TRAN,MODEL |
+        awk '$2 == "disk" && $3 == 0' |
+        FZF_DEFAULT_OPTS= FZF_DEFAULT_OPTS_FILE= fzf \
+            --height=60% --layout=reverse --with-nth=1,4.. \
+            --prompt='Select the installation disk > ' \
+            --preview 'lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS -- {1}'
+); then
+    printf '%s\n' 'Disk selection canceled, or no eligible disks were found.' >&2
     exit 1
 fi
 
-if [ ! -b "$TARGET_DISK" ]; then
-    echo "FAILED! CAN NOT FIND $TARGET_DISK, SCRIPT END..."
-    exit 1
-fi
-echo ""
-echo "ALL DATA ON $TARGET_DISK WILL BE DELETED SOON!"
-read -p "SURE CONTINUE[Y/n]? " CONFIRM
-echo ""
-CONFIRM_LOWER="${CONFIRM,,}"
-if [[ "$CONFIRM_LOWER" != "y" && "$CONFIRM_LOWER" != "yes" ]]; then
-    echo "END PROCESS..."
+read -r TARGET_DISK _ <<< "$selected_disk"
+
+if [[ ! -b "$TARGET_DISK" ]]; then
+    printf 'Disk %s could not be found.\n' "$TARGET_DISK" >&2
     exit 1
 fi
 
-
-if [[ "$TARGET_DISK" == *"nvme"* || "$TARGET_DISK" == *"mmcblk"* ]]; then
-    EFI_PART="${TARGET_DISK}p1"
-    SWAP_PART="${TARGET_DISK}p2"
-    ROOT_PART="${TARGET_DISK}p3"
-else
-    EFI_PART="${TARGET_DISK}1"
-    SWAP_PART="${TARGET_DISK}2"
-    ROOT_PART="${TARGET_DISK}3"
+disk_tree=$(lsblk -nro TYPE,MOUNTPOINTS -- "$TARGET_DISK")
+if awk 'NF > 1 || $1 !~ /^(disk|part)$/ { busy = 1 } END { exit !busy }' <<< "$disk_tree"; then
+    printf 'Disk %s is still in use.\n' "$TARGET_DISK" >&2
+    exit 1
 fi
+
+minimum_disk_gib=28
+disk_bytes=$(blockdev --getsize64 "$TARGET_DISK")
+if (( disk_bytes < minimum_disk_gib * 1024 ** 3 )); then
+    printf 'Disk %s must have at least %s GiB for the EFI, swap, and root partitions.\n' \
+        "$TARGET_DISK" "$minimum_disk_gib" >&2
+    exit 1
+fi
+
+lsblk -dnpo NAME,SIZE,MODEL -- "$TARGET_DISK"
+if ! read -r -p "Erase all data on $TARGET_DISK? [y/N] " CONFIRM ||
+    [[ "${CONFIRM,,}" != y && "${CONFIRM,,}" != yes ]]; then
+    printf '%s\n' 'Installation canceled.' >&2
+    exit 1
+fi
+
+partition_prefix=$TARGET_DISK
+if [[ "$TARGET_DISK" == *[0-9] ]]; then
+    partition_prefix+=p
+fi
+EFI_PART="${partition_prefix}1"
+SWAP_PART="${partition_prefix}2"
+ROOT_PART="${partition_prefix}3"
 
 echo "---START PROCESSING THE DISK---"
 echo ""
 echo "---BUILDING PARTITIONS---"
 parted -s "$TARGET_DISK" mklabel gpt
-parted -s "$TARGET_DISK" mkpart "EFI" fat32 1MiB 513MiB
+parted -s "$TARGET_DISK" mkpart "EFI" fat32 1MiB 1025MiB
 parted -s "$TARGET_DISK" set 1 esp on
-parted -s "$TARGET_DISK" -- mkpart "Swap" linux-swap 513MiB 16.5GiB
-parted -s "$TARGET_DISK" -- mkpart "Root" ext4 16.5GiB 100%
+parted -s "$TARGET_DISK" -- mkpart "Swap" linux-swap 1025MiB 17GiB
+parted -s "$TARGET_DISK" -- mkpart "Root" ext4 17GiB 100%
+udevadm settle
 
 
 

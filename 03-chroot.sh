@@ -2,7 +2,7 @@
 #03-chroot
 
 set -Eeuo pipefail
-trap 'printf "失敗：%s:%s：%s\n" "${BASH_SOURCE[0]}" "$LINENO" "$BASH_COMMAND" >&2' ERR
+trap 'printf "Error at %s:%s while running %s\n" "${BASH_SOURCE[0]}" "$LINENO" "$BASH_COMMAND" >&2' ERR
 set -e
 
 USERNAME=$1
@@ -10,12 +10,13 @@ HOSTNAME=$2
 HAS_NVIDIA=$3
 CPU_VENDOR=$4
 SWAP_UUID=$5
+ROOT_UUID=$6
 
 PKGS_PACMAN=(
     "networkmanager" "sudo" "pipewire" "wireplumber" "pipewire-pulse" 
-    "nvtop" "vim" "firefox" "noto-fonts-cjk" "noto-fonts-emoji" 
+    "vim" "firefox" "noto-fonts-cjk" "noto-fonts-emoji"
     "git" "base-devel" "fcitx5-im" "fcitx5-chewing" "fcitx5-qt" 
-    "fcitx5-gtk" "fcitx5-chinese-addons" "nautilus" "kitty" "os-prober" "pavucontrol" "fish"
+    "fcitx5-gtk" "fcitx5-chinese-addons" "kitty" "os-prober" "pavucontrol" "fish"
 )
 if [[ "$HAS_NVIDIA" == "YES" ]]; then
     PKGS_PACMAN+=(
@@ -53,61 +54,55 @@ tee -a /etc/hosts > /dev/null <<EOF
 127.0.1.1 $HOSTNAME.localdomain $HOSTNAME
 EOF
 
+while :; do
+    if useradd -m -g users -G wheel,audio,video,storage -s /bin/bash -- "$USERNAME"; then
+        break
+    else
+        useradd_status=$?
+    fi
+    case "$useradd_status" in
+        3|9|19) read -r -p "Enter a different username: " USERNAME ;;
+        *) exit "$useradd_status" ;;
+    esac
+done
+
 echo "PLEASE ENTER ROOT PASSWORD: "
 passwd
-useradd -m -g users -G wheel,audio,video,storage -s /bin/bash $USERNAME
 echo "PLEASE ENTER $USERNAME PASSWORD: "
-passwd $USERNAME
+passwd -- "$USERNAME"
 echo "%wheel ALL=(ALL:ALL) ALL" >> /etc/sudoers
-
-#Hibernate
-echo "CONFIGURING HIBERNATE..."
-
-# 將 resume 參數寫入 GRUB (不需要 resume_offset 了！)
-if ! grep -q "resume=" /etc/default/grub; then
-    sed -i "s/GRUB_CMDLINE_LINUX_DEFAULT=\"\(.*\)\"/GRUB_CMDLINE_LINUX_DEFAULT=\"\1 resume=UUID=${SWAP_UUID}\"/" /etc/default/grub
-fi
-
-# 在 mkinitcpio.conf 的 HOOKS 中加入 resume
-if ! grep -q "resume" /etc/mkinitcpio.conf; then
-    sed -i 's/\(^HOOKS=.*block\)/\1 resume/' /etc/mkinitcpio.conf
-fi
-
-
-# bootloader grub
-grub-install \
-    --target=x86_64-efi \
-    --bootloader-id=GRUB \
-    --efi-directory=/boot/efi \
-    --removable
 
 systemctl enable NetworkManager.service
 
-if [[ "$HAS_NVIDIA" == "YES" ]]; then
-    sed -i 's/^MODULES=.*/MODULES=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)/' /etc/mkinitcpio.conf
-    # mkinitcpio -P
-    # \( .* \) .*表全部
-    if ! grep -q "nvidia_drm.modeset=1" /etc/default/grub; then
-        sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"/GRUB_CMDLINE_LINUX_DEFAULT="\1 nvidia_drm.modeset=1"/' /etc/default/grub
+[[ "$(findmnt -n -M /boot -o FSTYPE)" == vfat ]]
+cmdline="root=UUID=${ROOT_UUID} rw resume=UUID=${SWAP_UUID}"
+
+if [[ "$HAS_NVIDIA" == YES ]]; then
+    sed -i 's/^MODULES=.*/MODULES=(nvidia nvidia_modeset nvidia_uvm nvidia_drm)/' \
+        /etc/mkinitcpio.conf
+    cmdline+=" nvidia_drm.modeset=1"
+
+    if compgen -G '/sys/class/power_supply/BAT*' >/dev/null; then
+        cmdline+=" acpi_backlight=native"
     fi
-    # 判斷是不是筆電
-    if ls /sys/class/power_supply/ | grep -iq "^BAT"; then
-        if ! grep -q "acpi_backlight=native" /etc/default/grub; then
-            sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"/GRUB_CMDLINE_LINUX_DEFAULT="\1 acpi_backlight=native"/' /etc/default/grub
-        fi
-    fi
-    echo "GRUB_DISABLE_OS_PROBER=false" >> /etc/default/grub
-    # grub-mkconfig -o /boot/grub/grub.cfg
 fi
 
 mkinitcpio -P
-grub-mkconfig -o /boot/grub/grub.cfg
-
 test -s /boot/vmlinuz-linux
 test -s /boot/initramfs-linux.img
-test -s /boot/grub/grub.cfg
-test -s /boot/efi/EFI/BOOT/BOOTX64.EFI
 
-grub-script-check /boot/grub/grub.cfg
-efibootmgr -v
+cat > /boot/limine.conf <<EOF
+timeout: 5
+
+/Arch Linux
+    protocol: linux
+    path: boot():/vmlinuz-linux
+    module_path: boot():/initramfs-linux.img
+    cmdline: ${cmdline}
+EOF
+
+mkdir -p /boot/EFI/BOOT
+cp /usr/share/limine/BOOTX64.EFI /boot/EFI/BOOT/BOOTX64.EFI
+test -s /boot/limine.conf
+cmp /usr/share/limine/BOOTX64.EFI /boot/EFI/BOOT/BOOTX64.EFI
 
